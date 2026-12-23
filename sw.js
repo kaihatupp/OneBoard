@@ -15,7 +15,7 @@
  *   古いキャッシュは activate 時に削除される。
  * ======================================================================= */
 
-const CACHE = 'oneboard-v27';
+const CACHE = 'oneboard-v28';
 
 const ASSETS = [
   './',

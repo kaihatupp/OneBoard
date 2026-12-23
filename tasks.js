@@ -90,7 +90,14 @@ function describeMoveRule(mr) {
  * moveRule に従って currentDue の次の期限日を返す("YYYY-MM-DD")。
  * isHoliday(ymd) -> bool(省略時は Holidays.nameOf を使う)。土日 + 祝日を「休み」とみなし、
  * holidayAdjust: 'forward' は次の営業日まで +1 日、'backward' は前の営業日まで -1 日。
+ *
+ * 調整後の日付が currentDue 以前になる場合(例: 次の金曜が祝日で前の営業日に戻ると今の期限日に
+ * 一致する)は、その回を飛ばし、調整前の日付を基準にさらに次の回を計算する。調整後が
+ * currentDue より後になるまで繰り返す。回数上限(MOVE_SKIP_LIMIT)を超えたら currentDue を
+ * そのまま返す(呼び出し側は「移動できませんでした」を表示する)。
  */
+const MOVE_SKIP_LIMIT = 60;
+
 function computeNextDue(currentDue, moveRule, isHoliday) {
   const mr = normalizeMoveRule(moveRule);
   if (!mr || !/^\d{4}-\d{2}-\d{2}$/.test(currentDue || '')) return currentDue;
@@ -99,36 +106,49 @@ function computeNextDue(currentDue, moveRule, isHoliday) {
     ? isHoliday
     : (ymd) => (typeof Holidays !== 'undefined' && !!Holidays.nameOf(ymd));
 
-  const base = fromYmd(currentDue);
-  let target;
+  // 調整前の「次の回」(base の次)。
+  const rawNext = (base) => {
+    let target;
+    if (mr.type === 'nextDay') {
+      target = new Date(base);
+      target.setDate(target.getDate() + 1);
+    } else if (mr.type === 'interval') {
+      target = new Date(base);
+      target.setDate(target.getDate() + mr.days);
+    } else if (mr.type === 'weekly') {
+      // 次の指定曜日。base が同じ曜日なら翌週。
+      let diff = (mr.weekday - base.getDay() + 7) % 7;
+      if (diff === 0) diff = 7;
+      target = new Date(base);
+      target.setDate(target.getDate() + diff);
+    } else { // monthlyDay: 翌月の指定日(その月に無ければ月末)
+      const y = base.getFullYear();
+      const m = base.getMonth() + 1; // 翌月(0-index)
+      const lastDay = new Date(y, m + 1, 0).getDate();
+      target = new Date(y, m, Math.min(mr.day, lastDay));
+    }
+    return target;
+  };
 
-  if (mr.type === 'nextDay') {
-    target = new Date(base);
-    target.setDate(target.getDate() + 1);
-  } else if (mr.type === 'interval') {
-    target = new Date(base);
-    target.setDate(target.getDate() + mr.days);
-  } else if (mr.type === 'weekly') {
-    // 次の指定曜日。currentDue が同じ曜日なら翌週。
-    let diff = (mr.weekday - base.getDay() + 7) % 7;
-    if (diff === 0) diff = 7;
-    target = new Date(base);
-    target.setDate(target.getDate() + diff);
-  } else { // monthlyDay: 翌月の指定日(その月に無ければ月末)
-    const y = base.getFullYear();
-    const m = base.getMonth() + 1; // 翌月(0-index)
-    const lastDay = new Date(y, m + 1, 0).getDate();
-    target = new Date(y, m, Math.min(mr.day, lastDay));
-  }
-
-  // 土日祝の調整
+  // 土日祝の調整(コピーを返す)。
   const step = mr.holidayAdjust === 'backward' ? -1 : 1;
-  for (let guard = 0; guard < 400; guard++) {
-    const dow = target.getDay();
-    if (dow !== 0 && dow !== 6 && !isHol(toYmd(target))) break;
-    target.setDate(target.getDate() + step);
+  const adjust = (d) => {
+    const t = new Date(d);
+    for (let guard = 0; guard < 400; guard++) {
+      const dow = t.getDay();
+      if (dow !== 0 && dow !== 6 && !isHol(toYmd(t))) break;
+      t.setDate(t.getDate() + step);
+    }
+    return t;
+  };
+
+  let raw = fromYmd(currentDue);
+  for (let i = 0; i < MOVE_SKIP_LIMIT; i++) {
+    raw = rawNext(raw);                 // 次の回は調整前の日付を基準に進める
+    const ymd = toYmd(adjust(raw));
+    if (ymd > currentDue) return ymd;   // YYYY-MM-DD は文字列比較で日付順
   }
-  return toYmd(target);
+  return currentDue;                    // 上限超え → 呼び出し側でエラー表示
 }
 
 /* ---------- タスクストア(localStorage) ---------- */
